@@ -15,6 +15,7 @@ const ForgetPassword = lazy(() => import("./ui/pages/auth/ForgetPassword"));
 const EmailVerification = lazy(
   () => import("./ui/pages/auth/EmailVerification"),
 );
+const AuthAction = lazy(() => import("./ui/pages/auth/AuthAction"));
 const CreateNewPassword = lazy(
   () => import("./ui/pages/auth/CreatenewPassword"),
 );
@@ -60,6 +61,8 @@ function App() {
           <Route path="/signin" element={<Signin />} />
           <Route path="/forgot-password" element={<ForgetPassword />} />
           <Route path="/verify-email" element={<EmailVerification />} />
+          <Route path="/auth/action" element={<AuthAction />} />
+          <Route path="/__/auth/action" element={<AuthAction />} />
           <Route path="/reset-password" element={<CreateNewPassword />} />
           <Route path="/create-new-password" element={<CreateNewPassword />} />
           <Route path="/pricing" element={<Pricing />} />
