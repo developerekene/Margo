@@ -4,7 +4,12 @@ import type { FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 
+import {
+  getApiErrorMessage,
+  useResetPasswordMutation,
+} from "../../../api/endpoints";
 import { AuthLayout } from "../../Components/AuthLayout";
+import { FormAlert } from "../../Components/FormAlert";
 import {
   CheckIcon,
   EyeIcon,
@@ -17,15 +22,19 @@ import { TextField } from "../../Components/TextField";
 const MIN_LENGTH = 8;
 
 /**
- * "Create a new password" screen, opened from the reset email link
- * (`/reset-password?token=…&email=…`). Mobile-first: the shared `AuthLayout`
- * collapses to a single column below `lg`.
+ * "Create a new password" screen, opened from the reset OR invite email.
+ * Both emails carry a one-time Firebase code; the link should look like
+ * `/reset-password?oobCode=…&email=…` (`token`/`code` are accepted too).
  */
 export default function CreateNewPassword() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
 
-  const token = params.get("token");
+  const token =
+    params.get("oobCode") ??
+    params.get("oob_code") ??
+    params.get("token") ??
+    params.get("code");
   const email = params.get("email");
 
   const [password, setPassword] = useState("");
@@ -33,7 +42,11 @@ export default function CreateNewPassword() {
   const [touched, setTouched] = useState({ password: false, confirm: false });
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  // RTK Query owns the request: `resetPassword()` posts, `submitting` is in-flight.
+  const [resetPassword, { isLoading: submitting }] =
+    useResetPasswordMutation();
 
   const rules = [
     {
@@ -85,6 +98,14 @@ export default function CreateNewPassword() {
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setTouched({ password: true, confirm: true });
+    setFormError(null);
+
+    if (!token) {
+      setFormError(
+        "This link is missing its code. Open the newest link from your email, or request another one.",
+      );
+      return;
+    }
 
     if (errors.password || errors.confirm || submitting) {
       const field = event.currentTarget.elements.namedItem(
@@ -94,18 +115,15 @@ export default function CreateNewPassword() {
       return;
     }
 
-    setSubmitting(true);
-
     try {
-      // Placeholder for POST /identity/password-reset/confirm.
-      await new Promise((resolve) => setTimeout(resolve, 900));
+      await resetPassword({ oob_code: token, new_password: password }).unwrap();
 
       toast.success("Password updated", {
         description: "You can now sign in with your new password.",
       });
       navigate("/signin");
-    } finally {
-      setSubmitting(false);
+    } catch (caught) {
+      setFormError(getApiErrorMessage(caught));
     }
   }
 
@@ -123,18 +141,20 @@ export default function CreateNewPassword() {
       </h1>
       <p className="mt-2 text-[14px] text-ink-500">
         Choose a strong password for your Margo account. You&rsquo;ll use it the
-        next time you sign in.
+        next time you sign in — it also completes your workspace invitation if
+        you were invited by a teammate.
       </p>
 
       {token ? (
         <p className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-brand-200 bg-brand-50 px-3 py-1.5 text-[12px] font-medium text-brand-700">
           <CheckIcon className="h-3.5 w-3.5" />
-          Reset link verified
+          Link verified
           {email ? <span className="font-normal">for {email}</span> : null}
         </p>
       ) : (
         <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[12px] leading-relaxed text-amber-800">
-          This page is normally opened from the link in your reset email.{" "}
+          This page is normally opened from the link in your reset or invitation
+          email.{" "}
           <Link
             to="/forgot-password"
             className="font-semibold underline underline-offset-2 hover:text-amber-900"
@@ -254,6 +274,8 @@ export default function CreateNewPassword() {
             setTouched((current) => ({ ...current, confirm: true }))
           }
         />
+
+        {formError ? <FormAlert message={formError} /> : null}
 
         <button
           type="submit"

@@ -63,6 +63,24 @@ export type ResendVerificationResponse = {
   message: string;
 };
 
+/**
+ * Body of `POST /api/v1/identity/reset-password`.
+ * Used by both the password-reset email and the invite email (invited members
+ * get a Firebase set-password link so they can choose their own password).
+ */
+export type ResetPasswordRequest = {
+  /** One-time code from the email link — `oobCode` in Firebase URLs. */
+  oob_code: string;
+  new_password: string;
+};
+
+/** `data` of `POST /api/v1/identity/reset-password`. */
+export type ResetPasswordResponse = {
+  status?: string;
+  email?: string;
+  message?: string;
+};
+
 /* -------------------------------------------------------------------------- */
 /* Tenant users                                                               */
 /* -------------------------------------------------------------------------- */
@@ -128,6 +146,65 @@ export type RemoveUserArgs = {
   /** `uid` of the member to remove. */
   userId: string;
 };
+
+/* -------------------------------------------------------------------------- */
+/* Knowledge                                                                  */
+/* -------------------------------------------------------------------------- */
+
+/** A website crawl job — poll `crawlStatus` until it leaves a pending state. */
+export type CrawlJob = {
+  job_id: string;
+  status: string;
+  url?: string;
+  pages_crawled?: number;
+  pages_total?: number;
+  /** 0–1 or 0–100, whichever the backend sends. */
+  progress?: number;
+  error?: string | null;
+  message?: string | null;
+};
+
+export type StartCrawlArgs = { tenant_id: string; url: string };
+export type CrawlStatusArgs = { tenant_id: string; job_id: string };
+
+/** One uploaded knowledge document. */
+export type KnowledgeDocument = {
+  document_id: string;
+  file_name?: string;
+  name?: string;
+  size?: number;
+  status?: string;
+  created_at?: string;
+};
+
+/** List shape — tolerate either `documents` or `items`. */
+export type KnowledgeDocumentsResponse = {
+  documents?: KnowledgeDocument[];
+  items?: KnowledgeDocument[];
+  next_cursor?: string | null;
+};
+
+export type DeleteDocumentArgs = { tenant_id: string; document_id: string };
+export type KnowledgeActionResponse = { status?: string; message?: string };
+
+/** Internal embeddings hooks — usually called by the backend workers. */
+export type ProcessPageRequest = { url: string; tenant_id?: string };
+export type ProcessDocumentRequest = {
+  document_id: string;
+  tenant_id?: string;
+};
+
+/* -------------------------------------------------------------------------- */
+/* Widget domains                                                             */
+/* -------------------------------------------------------------------------- */
+
+/** Approved origins where the chat widget may run. */
+export type WidgetDomainsResponse = {
+  domains: string[];
+};
+
+export type WidgetDomainsArgs = { tenant_id: string };
+export type AddWidgetDomainArgs = { tenant_id: string; domain: string };
 
 /* -------------------------------------------------------------------------- */
 /* Billing / usage payloads                                                   */
@@ -226,7 +303,12 @@ export const api = createApi({
     },
   }),
 
-  tagTypes: ["TenantUsers", "PendingInvites"],
+  tagTypes: [
+    "TenantUsers",
+    "PendingInvites",
+    "KnowledgeDocuments",
+    "WidgetDomains",
+  ],
 
   endpoints: (builder) => ({
     register: builder.mutation<RegisterResponse, RegisterRequest>({
@@ -274,6 +356,23 @@ export const api = createApi({
       }),
       transformResponse: (response: Envelope<ResendVerificationResponse>) =>
         response.data as ResendVerificationResponse,
+    }),
+
+    /**
+     * POST /api/v1/identity/reset-password — finish the reset / invite email.
+     * Public route: the one-time code is the proof of identity.
+     */
+    resetPassword: builder.mutation<
+      ResetPasswordResponse,
+      ResetPasswordRequest
+    >({
+      query: (body) => ({
+        url: "/api/v1/identity/reset-password",
+        method: "POST",
+        body,
+      }),
+      transformResponse: (response: Envelope<ResetPasswordResponse>) =>
+        response.data as ResetPasswordResponse,
     }),
 
     /**
@@ -357,6 +456,122 @@ export const api = createApi({
         { type: "PendingInvites", id: tenant_id },
       ],
     }),
+
+    /** POST /api/v1/knowledge/{tenant_id}/crawl — start crawling a website. */
+    startCrawl: builder.mutation<CrawlJob, StartCrawlArgs>({
+      query: ({ tenant_id, url }) => ({
+        url: `/api/v1/knowledge/${encodeURIComponent(tenant_id)}/crawl`,
+        method: "POST",
+        body: { url },
+      }),
+      transformResponse: (response: Envelope<CrawlJob>) =>
+        response.data as CrawlJob,
+    }),
+
+    /** GET /api/v1/knowledge/{tenant_id}/crawl/{job_id} — crawl progress. */
+    crawlStatus: builder.query<CrawlJob, CrawlStatusArgs>({
+      query: ({ tenant_id, job_id }) =>
+        `/api/v1/knowledge/${encodeURIComponent(
+          tenant_id,
+        )}/crawl/${encodeURIComponent(job_id)}`,
+      transformResponse: (response: Envelope<CrawlJob>) =>
+        response.data as CrawlJob,
+    }),
+
+    /** DELETE /api/v1/knowledge/{tenant_id}/documents/{document_id}. */
+    deleteDocument: builder.mutation<
+      KnowledgeActionResponse,
+      DeleteDocumentArgs
+    >({
+      query: ({ tenant_id, document_id }) => ({
+        url: `/api/v1/knowledge/${encodeURIComponent(
+          tenant_id,
+        )}/documents/${encodeURIComponent(document_id)}`,
+        method: "DELETE",
+      }),
+      transformResponse: (response: Envelope<KnowledgeActionResponse>) =>
+        response.data as KnowledgeActionResponse,
+      invalidatesTags: (_result, _error, { tenant_id }) => [
+        { type: "KnowledgeDocuments", id: tenant_id },
+      ],
+    }),
+
+    /** GET /api/v1/knowledge/{tenant_id}/documents — uploaded documents. */
+    listDocuments: builder.query<
+      KnowledgeDocumentsResponse,
+      { tenant_id: string }
+    >({
+      query: ({ tenant_id }) =>
+        `/api/v1/knowledge/${encodeURIComponent(tenant_id)}/documents`,
+      transformResponse: (response: Envelope<KnowledgeDocumentsResponse>) =>
+        response.data as KnowledgeDocumentsResponse,
+      providesTags: (_result, _error, { tenant_id }) => [
+        { type: "KnowledgeDocuments", id: tenant_id },
+      ],
+    }),
+
+    /** POST /knowledge/internal/process-page — embed one crawled page. */
+    processPage: builder.mutation<KnowledgeActionResponse, ProcessPageRequest>({
+      query: (body) => ({
+        url: "/api/v1/knowledge/internal/process-page",
+        method: "POST",
+        body,
+      }),
+      transformResponse: (response: Envelope<KnowledgeActionResponse>) =>
+        response.data as KnowledgeActionResponse,
+    }),
+
+    /** POST /knowledge/internal/process-document — embed one document. */
+    processDocument: builder.mutation<
+      KnowledgeActionResponse,
+      ProcessDocumentRequest
+    >({
+      query: (body) => ({
+        url: "/api/v1/knowledge/internal/process-document",
+        method: "POST",
+        body,
+      }),
+      transformResponse: (response: Envelope<KnowledgeActionResponse>) =>
+        response.data as KnowledgeActionResponse,
+    }),
+
+    /**
+     * GET /api/v1/identity/{tenant_id}/widget-domains — approved domains.
+     * Owner or admin of the tenant only.
+     */
+    listWidgetDomains: builder.query<WidgetDomainsResponse, WidgetDomainsArgs>(
+      {
+        query: ({ tenant_id }) =>
+          `/api/v1/identity/${encodeURIComponent(tenant_id)}/widget-domains`,
+        transformResponse: (response: Envelope<WidgetDomainsResponse>) =>
+          response.data as WidgetDomainsResponse,
+        providesTags: (_result, _error, { tenant_id }) => [
+          { type: "WidgetDomains", id: tenant_id },
+        ],
+      },
+    ),
+
+    /**
+     * POST /api/v1/identity/{tenant_id}/widget-domains — approve a domain.
+     * The backend returns the full updated list.
+     */
+    addWidgetDomain: builder.mutation<
+      WidgetDomainsResponse,
+      AddWidgetDomainArgs
+    >({
+      query: ({ tenant_id, domain }) => ({
+        url: `/api/v1/identity/${encodeURIComponent(
+          tenant_id,
+        )}/widget-domains`,
+        method: "POST",
+        body: { domain },
+      }),
+      transformResponse: (response: Envelope<WidgetDomainsResponse>) =>
+        response.data as WidgetDomainsResponse,
+      invalidatesTags: (_result, _error, { tenant_id }) => [
+        { type: "WidgetDomains", id: tenant_id },
+      ],
+    }),
   }),
 });
 
@@ -365,11 +580,79 @@ export const {
   useForgotPasswordMutation,
   useLoginMutation,
   useResendVerificationMutation,
+  useResetPasswordMutation,
   useListTenantUsersQuery,
   useInviteUserMutation,
   useRemoveUserMutation,
   useListPendingInvitesQuery,
+  useStartCrawlMutation,
+  useCrawlStatusQuery,
+  useListDocumentsQuery,
+  useDeleteDocumentMutation,
+  useProcessPageMutation,
+  useProcessDocumentMutation,
+  useListWidgetDomainsQuery,
+  useAddWidgetDomainMutation,
 } = api;
+
+/**
+ * Upload a knowledge document with real upload progress.
+ *
+ * RTK Query/fetch cannot report upload progress, so this uses XHR and posts
+ * multipart form data to `POST /api/v1/knowledge/{tenant_id}/documents`.
+ */
+export function uploadKnowledgeDocument(
+  tenantId: string,
+  file: File,
+  options: {
+    token?: string | null;
+    onProgress?: (percent: number) => void;
+  } = {},
+): Promise<KnowledgeDocument | undefined> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+
+    xhr.open(
+      "POST",
+      `${API_BASE}/api/v1/knowledge/${encodeURIComponent(tenantId)}/documents`,
+    );
+
+    if (options.token) {
+      xhr.setRequestHeader("Authorization", `Bearer ${options.token}`);
+    }
+
+    xhr.upload.onprogress = (event) => {
+      if (!event.lengthComputable) return;
+      options.onProgress?.(Math.round((event.loaded / event.total) * 100));
+    };
+
+    xhr.onerror = () =>
+      reject(new Error("Upload failed — check your connection and retry."));
+
+    xhr.onload = () => {
+      let payload: Envelope<KnowledgeDocument> | null = null;
+      try {
+        payload = JSON.parse(xhr.responseText) as Envelope<KnowledgeDocument>;
+      } catch {
+        // Non-JSON body — fall through to the status check below.
+      }
+
+      if (xhr.status >= 200 && xhr.status < 300 && !payload?.error) {
+        options.onProgress?.(100);
+        resolve(payload?.data ?? undefined);
+        return;
+      }
+
+      reject(
+        new Error(payload?.error?.message ?? `Upload failed (${xhr.status}).`),
+      );
+    };
+
+    const form = new FormData();
+    form.append("file", file);
+    xhr.send(form);
+  });
+}
 
 /** Backend message for a rejected request, or a safe fallback. */
 export function getApiErrorMessage(error: unknown): string {
